@@ -1,13 +1,16 @@
-# Запуск бота на Windows.
-# Использует локально установленный portable Python из .python\
-
 $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
 
 $pythonExe = Join-Path $PSScriptRoot ".python\python.exe"
 if (-not (Test-Path $pythonExe)) {
-    Write-Host "Python не найден в .python\. Установи Python 3.11+ или используй setup.ps1." -ForegroundColor Red
-    exit 1
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        $pythonExe = "py"
+    } elseif (Get-Command python -ErrorAction SilentlyContinue) {
+        $pythonExe = "python"
+    } else {
+        Write-Host "Python не найден. Поставь Python 3.11+ с https://python.org" -ForegroundColor Red
+        exit 1
+    }
 }
 
 if (-not (Test-Path ".env")) {
@@ -15,9 +18,14 @@ if (-not (Test-Path ".env")) {
     exit 1
 }
 
-if (-not (Test-Path "sessions\user.session")) {
-    Write-Host "Сначала выполни вход в Telethon (один раз):" -ForegroundColor Yellow
-    Write-Host "    .\.python\python.exe login.py" -ForegroundColor Yellow
+$sessionName = (Select-String -Path .env -Pattern '^SESSION_NAME=(.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value }) | Select-Object -First 1
+if (-not $sessionName) { $sessionName = "user" }
+$sessionFile = "sessions\$sessionName.session"
+
+if (-not (Test-Path $sessionFile)) {
+    Write-Host "Telethon ещё не авторизован. Выполни:" -ForegroundColor Yellow
+    Write-Host "  $pythonExe authorize.py request" -ForegroundColor Yellow
+    Write-Host "  $pythonExe authorize.py code <код-из-Telegram>" -ForegroundColor Yellow
     exit 1
 }
 
