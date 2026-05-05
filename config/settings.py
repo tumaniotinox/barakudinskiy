@@ -35,17 +35,19 @@ class Settings:
     """Изменяемые из бота параметры."""
 
     enabled: bool = True
-    interval_minutes: int = 30          # период публикации очередного поста
-    check_interval_seconds: int = 120   # как часто опрашивать каналы
-    min_text_length: int = 30           # минимальная длина поста для публикации
-    max_text_length: int = 4000         # обрезка слишком длинных постов
-    skip_media_only: bool = True        # пропускать посты без текста
-    skip_forwards: bool = False         # пропускать пересылки
+    interval_minutes: int = 30           # период публикации очередного поста
+    check_interval_seconds: int = 120    # как часто опрашивать каналы
+    min_text_length: int = 0             # минимальная длина текста (0 — не фильтровать, важно для альбомов)
+    max_text_length: int = 4000          # обрезка слишком длинных подписей
+    include_media: bool = True           # публиковать медиа (фото/видео/документы/альбомы)
+    skip_media_only: bool = False        # если True — пропускать посты без текста (только-медиа)
+    skip_forwards: bool = False          # пропускать пересылки
+    initial_posts_count: int = 3         # сколько последних постов брать при первом старте на канал
     quiet_hours: list[int] = field(default_factory=list)  # часы, в которые не публиковать (0..23)
     source_channels: list[str] = field(default_factory=list)
     target_channel: str = ""
     admin_ids: list[int] = field(default_factory=list)
-    custom_footer: str = ""             # необязательный текст-подпись после поста
+    custom_footer: str = ""              # необязательный текст-подпись после поста
     remove_links: bool = True
     remove_mentions: bool = True
 

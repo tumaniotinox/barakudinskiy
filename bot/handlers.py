@@ -351,6 +351,7 @@ def build_router(
             "mentions": "remove_mentions",
             "media": "skip_media_only",
             "forwards": "skip_forwards",
+            "include_media": "include_media",
         }
         attr = mapping.get(kind)
         if not attr:
@@ -409,6 +410,34 @@ def build_router(
         await settings_manager.update(max_text_length=int(text))
         await state.clear()
         await message.answer(f"Макс. длина: {text}", reply_markup=back_to_main())
+
+    @router.callback_query(F.data == "clean_set_initial")
+    async def cb_clean_initial(call: CallbackQuery, state: FSMContext) -> None:
+        if not await is_admin(call.from_user.id):
+            await deny(call)
+            return
+        await state.set_state(BotStates.waiting_initial_count)
+        await call.message.edit_text(
+            "Сколько последних постов брать с каждого канала при первом старте? (1–20)",
+            reply_markup=cancel_menu(),
+        )
+        await call.answer()
+
+    @router.message(BotStates.waiting_initial_count)
+    async def msg_initial(message: Message, state: FSMContext) -> None:
+        if not await is_admin(message.from_user.id):
+            await deny(message)
+            return
+        text = (message.text or "").strip()
+        if not text.isdigit() or not (1 <= int(text) <= 20):
+            await message.answer("Нужно число от 1 до 20.")
+            return
+        await settings_manager.update(initial_posts_count=int(text))
+        await state.clear()
+        await message.answer(
+            f"При первом старте будет браться {text} последних постов с канала.",
+            reply_markup=back_to_main(),
+        )
 
     # === Подпись ===
 

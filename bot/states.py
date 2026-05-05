@@ -10,4 +10,5 @@ class BotStates(StatesGroup):
     waiting_check_interval = State()
     waiting_min_length = State()
     waiting_max_length = State()
+    waiting_initial_count = State()
     waiting_footer = State()

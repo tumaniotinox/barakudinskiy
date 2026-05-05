@@ -97,6 +97,12 @@ def cleaning_menu(settings: Settings) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
+                text=f"Публиковать медиа: {'✅' if settings.include_media else '❌'}",
+                callback_data="clean_toggle_include_media",
+            )
+        ],
+        [
+            InlineKeyboardButton(
                 text=f"Удалять ссылки: {'✅' if settings.remove_links else '❌'}",
                 callback_data="clean_toggle_links",
             )
@@ -128,6 +134,12 @@ def cleaning_menu(settings: Settings) -> InlineKeyboardMarkup:
                 text=f"Макс. длина: {settings.max_text_length}",
                 callback_data="clean_set_max",
             ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=f"При старте брать постов: {settings.initial_posts_count}",
+                callback_data="clean_set_initial",
+            )
         ],
         [InlineKeyboardButton(text="« В меню", callback_data="menu_main")],
     ]

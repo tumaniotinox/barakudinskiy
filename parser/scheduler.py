@@ -1,9 +1,10 @@
 """Планировщик: периодически опрашивает каналы и публикует посты.
 
 После публикации:
-* контент сообщения никуда не сохраняется (только id для дедупликации);
-* объект FetchedPost уходит из области видимости и собирается GC;
-* буфер «уже виденных» обрезается, чтобы не разрастался.
+* содержимое сообщений (текст и медиа) НИГДЕ не сохраняется на диск — медиа
+  скачиваются в RAM (BytesIO), отправляются в целевой канал и тут же освобождаются;
+* в постоянном хранилище остаются только id уже опубликованных сообщений
+  (короткий буфер на канал) — для дедупликации.
 """
 
 from __future__ import annotations
@@ -16,9 +17,17 @@ from typing import Deque
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
+from aiogram.types import (
+    BufferedInputFile,
+    InputMediaAnimation,
+    InputMediaAudio,
+    InputMediaDocument,
+    InputMediaPhoto,
+    InputMediaVideo,
+)
 
 from config.settings import SeenStore, Settings, SettingsManager
-from parser.client import ChannelParser, FetchedPost
+from parser.client import ChannelParser, FetchedPost, MediaItem
 from utils.text_cleaner import clean_text, is_meaningful
 
 logger = logging.getLogger(__name__)
@@ -90,29 +99,35 @@ class PostingService:
             if self._stop.is_set():
                 return
             last_id = await self._seen.get_last_id(channel)
-            posts = await self._parser.collect_new(channel, last_id, limit=20)
+            posts = await self._parser.collect_new(
+                channel,
+                last_id,
+                limit=20,
+                initial_count=max(1, int(settings.initial_posts_count)),
+            )
             for post in posts:
                 if await self._seen.is_seen(channel, post.message_id):
                     continue
                 if settings.skip_forwards and post.is_forward:
-                    await self._seen.mark_seen(channel, post.message_id)
+                    await self._mark_post_seen(post)
                     continue
                 if settings.skip_media_only and not post.text.strip():
-                    await self._seen.mark_seen(channel, post.message_id)
+                    await self._mark_post_seen(post)
                     continue
+                # Помечаем СРАЗУ при добавлении в очередь — иначе следующий цикл опроса
+                # увидит этот же пост и продублирует его в очередь.
+                await self._mark_post_seen(post)
                 async with self._queue_lock:
                     self._queue.append(post)
                 logger.info(
-                    "В очередь добавлен пост %s из %s (всего в очереди: %d)",
+                    "В очередь добавлен пост %s из %s%s (всего в очереди: %d)",
                     post.message_id,
                     channel,
+                    " [альбом]" if post.grouped_id else (" [медиа]" if post.has_media else ""),
                     len(self._queue),
                 )
 
     async def _publish_loop(self) -> None:
-        # Интервал отсчитывается только ПОСЛЕ успешной публикации.
-        # Если очередь пуста или публикация не получилась — пробуем снова через 10 сек,
-        # чтобы не спать впустую полный интервал.
         empty_retry_seconds = 10
         while not self._stop.is_set():
             settings = await self._settings.get()
@@ -132,7 +147,6 @@ class PostingService:
                 continue
 
     async def _publish_one(self, settings: Settings) -> bool:
-        """Возвращает True, если пост был успешно опубликован."""
         if not settings.enabled:
             return False
         if not settings.target_channel:
@@ -154,21 +168,29 @@ class PostingService:
             max_length=settings.max_text_length,
         )
 
-        if not is_meaningful(text, settings.min_text_length):
+        # Решаем, есть ли смысл публиковать.
+        text_ok = is_meaningful(text, settings.min_text_length)
+        wants_media = bool(settings.include_media and post.has_media)
+        if not text_ok and not wants_media:
             logger.info(
-                "Пост %s из %s после очистки слишком короткий — пропускаем.",
+                "Пост %s из %s после очистки пуст и без медиа — пропускаем.",
                 post.message_id,
                 post.channel,
             )
-            await self._seen.mark_seen(post.channel, post.message_id)
+            await self._mark_post_seen(post)
             return False
 
+        ok = False
         try:
-            await self._bot.send_message(
-                chat_id=settings.target_channel,
-                text=text,
-                disable_web_page_preview=True,
-            )
+            if wants_media:
+                ok = await self._publish_with_media(settings, post, text)
+            else:
+                await self._bot.send_message(
+                    chat_id=settings.target_channel,
+                    text=text,
+                    disable_web_page_preview=True,
+                )
+                ok = True
         except TelegramAPIError as exc:
             logger.exception(
                 "Не удалось опубликовать пост %s из %s: %s",
@@ -176,20 +198,111 @@ class PostingService:
                 post.channel,
                 exc,
             )
-            await self._seen.mark_seen(post.channel, post.message_id)
-            return False
 
-        await self._seen.mark_seen(post.channel, post.message_id)
-        self._last_publish_at = datetime.utcnow()
-        logger.info(
-            "Опубликовано: %s/%s -> %s",
-            post.channel,
-            post.message_id,
-            settings.target_channel,
-        )
+        await self._mark_post_seen(post)
+
+        if ok:
+            self._last_publish_at = datetime.utcnow()
+            logger.info(
+                "Опубликовано: %s/%s -> %s%s",
+                post.channel,
+                post.message_id,
+                settings.target_channel,
+                " [альбом]" if post.grouped_id else (" [медиа]" if post.has_media else ""),
+            )
+        # Освобождаем ссылки — содержимое больше нигде не нужно.
         del post
         del text
+        return ok
+
+    async def _publish_with_media(
+        self, settings: Settings, post: FetchedPost, caption: str
+    ) -> bool:
+        """Скачивает медиа и публикует пост (одиночный или альбом)."""
+        # Альбом: качаем все элементы и шлём send_media_group.
+        if post.grouped_id is not None:
+            messages = await self._parser.fetch_album(post.channel, post.message_id, post.grouped_id)
+            items: list[tuple[MediaItem, str]] = []
+            for m in messages:
+                if m.media is None:
+                    continue
+                mi = await self._parser.download_media(m)
+                if mi is not None:
+                    items.append((mi, getattr(m, "message", "") or ""))
+            if not items:
+                # Медиа не скачались — отправим хотя бы текст.
+                if caption.strip():
+                    await self._bot.send_message(
+                        chat_id=settings.target_channel,
+                        text=caption,
+                        disable_web_page_preview=True,
+                    )
+                    return True
+                return False
+
+            media_group = []
+            first = True
+            for mi, _ in items:
+                cls = _input_media_for(mi.kind)
+                kwargs: dict = {"media": BufferedInputFile(mi.data, filename=mi.filename)}
+                if first and caption.strip():
+                    kwargs["caption"] = caption[:1024]  # лимит подписи в media_group
+                media_group.append(cls(**kwargs))
+                first = False
+
+            await self._bot.send_media_group(
+                chat_id=settings.target_channel,
+                media=media_group,
+            )
+            for mi, _ in items:
+                del mi.data
+            return True
+
+        # Одиночное медиа: качаем и шлём через подходящий метод.
+        msg = await self._parser.fetch_message(post.channel, post.message_id)
+        if msg is None or msg.media is None:
+            if caption.strip():
+                await self._bot.send_message(
+                    chat_id=settings.target_channel,
+                    text=caption,
+                    disable_web_page_preview=True,
+                )
+                return True
+            return False
+
+        mi = await self._parser.download_media(msg)
+        if mi is None:
+            if caption.strip():
+                await self._bot.send_message(
+                    chat_id=settings.target_channel,
+                    text=caption,
+                    disable_web_page_preview=True,
+                )
+                return True
+            return False
+
+        file = BufferedInputFile(mi.data, filename=mi.filename)
+        cap = caption[:1024] if caption.strip() else None
+        target = settings.target_channel
+        if mi.kind == "photo":
+            await self._bot.send_photo(target, photo=file, caption=cap)
+        elif mi.kind == "video":
+            await self._bot.send_video(target, video=file, caption=cap)
+        elif mi.kind == "animation":
+            await self._bot.send_animation(target, animation=file, caption=cap)
+        elif mi.kind == "audio":
+            await self._bot.send_audio(target, audio=file, caption=cap)
+        elif mi.kind == "voice":
+            await self._bot.send_voice(target, voice=file, caption=cap)
+        else:
+            await self._bot.send_document(target, document=file, caption=cap)
+        del mi.data
         return True
+
+    async def _mark_post_seen(self, post: FetchedPost) -> None:
+        await self._seen.mark_seen(post.channel, post.message_id)
+        for extra_id in post.extra_message_ids:
+            await self._seen.mark_seen(post.channel, extra_id)
 
     async def _pop_from_queue(self) -> FetchedPost | None:
         async with self._queue_lock:
@@ -202,3 +315,14 @@ class PostingService:
         if not settings.quiet_hours:
             return False
         return datetime.now().hour in set(settings.quiet_hours)
+
+
+def _input_media_for(kind: str):
+    return {
+        "photo": InputMediaPhoto,
+        "video": InputMediaVideo,
+        "animation": InputMediaAnimation,
+        "audio": InputMediaAudio,
+        "voice": InputMediaAudio,  # для media_group голосовое идёт как audio
+        "document": InputMediaDocument,
+    }.get(kind, InputMediaDocument)
