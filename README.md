@@ -112,9 +112,10 @@ pytest -q
 1. Один раз создай приложение на Fly.io и секреты (см. «Вариант 1» ниже — шаги `flyctl launch`, volume, `flyctl secrets set`, `authorize.py`).
 2. Создай токен для деплоя: `flyctl auth token` (или в [Fly.io dashboard](https://fly.io/dashboard/personal/tokens)).
 3. В GitHub репозитории: **Settings → Secrets and variables → Actions → New repository secret** — имя `FLY_API_TOKEN`, значение токен.
-4. Любой push в ветку `main` запустит workflow `.github/workflows/deploy-fly.yml` и выкатит новую версию.
+4. Скопируйте файл **[`deploy/fly-github-actions.yml`](deploy/fly-github-actions.yml)** в репозитории на GitHub в путь **`.github/workflows/deploy-fly.yml`** (удобнее всего через веб: *Add file → Create new file* — так не нужен PAT с правом `workflow` для git-push).
+5. Любой push в ветку `main` запустит workflow и выкатит новую версию на Fly (если настроен секрет `FLY_API_TOKEN`).
 
-> Чтобы **запушить** workflow-файлы из git, у Personal Access Token нужна галочка **`workflow`** (или добавь файл через веб-интерфейс GitHub → Create new file).
+> Чтобы **запушить** workflow-файлы из `git` с компьютера, у Personal Access Token должны быть права **`repo`** и **`workflow`**.
 
 ### Вариант 1. Fly.io (рекомендую — бесплатно, есть persistent storage)
 
@@ -206,8 +207,8 @@ docker run -d --name tg-reposter --restart=always --env-file .env \
 
 ## CI на GitHub
 
-- **`deploy-fly.yml`** — при push в `main` деплоит приложение на Fly.io (нужен секрет `FLY_API_TOKEN`).
-- Файлы `tests.yml` / `docker.yml` можно вернуть при желании (локальные копии лежат в `.github/_workflows-backup/`), но для пуша workflow в репозиторий у PAT должен быть scope **`workflow`**.
+- Шаблон деплоя лежит в **[`deploy/fly-github-actions.yml`](deploy/fly-github-actions.yml)** — его нужно один раз положить в `.github/workflows/deploy-fly.yml` в интерфейсе GitHub (см. раздел выше).
+- После этого при push в `main` срабатывает деплой на Fly.io (секрет **`FLY_API_TOKEN`**).
 
 ## Безопасность
 
