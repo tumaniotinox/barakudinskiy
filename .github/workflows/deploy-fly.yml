@@ -1,0 +1,27 @@
+# Деплой бота на Fly.io при каждом push в main.
+# Нужен секрет FLY_API_TOKEN в GitHub: Settings → Secrets → Actions → New secret
+# (создать: flyctl auth token — на машине, где установлен flyctl, или в веб-панели Fly.io).
+
+name: Deploy to Fly.io
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-fly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Deploy app
+        run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
