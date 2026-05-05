@@ -47,14 +47,14 @@ def build_router(
         s = await settings_manager.get()
         return user_id in s.admin_ids
 
-    async def ensure_admin_bootstrap(user_id: int) -> bool:
-        """Если список админов пуст — первый, кто пишет боту, становится админом."""
+    async def bootstrap_admin_if_empty(user_id: int) -> bool:
+        """Если список админов пуст — назначаем первого вошедшего админом."""
         s = await settings_manager.get()
         if not s.admin_ids:
             await settings_manager.update(admin_ids=[user_id])
-            logger.info("Bootstrap: пользователь %s назначен первым администратором.", user_id)
+            logger.info("Bootstrap: пользователь %s назначен админом.", user_id)
             return True
-        return user_id in s.admin_ids
+        return False
 
     async def deny(message_or_call: Message | CallbackQuery) -> None:
         text = "У вас нет доступа к этому боту."
@@ -82,9 +82,14 @@ def build_router(
 
     @router.message(CommandStart())
     async def cmd_start(message: Message, state: FSMContext) -> None:
-        if not await ensure_admin_bootstrap(message.from_user.id):
-            await deny(message)
-            return
+        if not await is_admin(message.from_user.id):
+            became_admin = await bootstrap_admin_if_empty(message.from_user.id)
+            if not became_admin:
+                await deny(message)
+                return
+            await message.answer(
+                "Вы назначены администратором этого бота. Доступ к настройкам открыт."
+            )
         await state.clear()
         s = await settings_manager.get()
         await show_main(message, s)

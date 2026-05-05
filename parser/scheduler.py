@@ -110,38 +110,41 @@ class PostingService:
                 )
 
     async def _publish_loop(self) -> None:
-        # Сразу пробуем опубликовать первый пост, дальше — по интервалу.
-        first_iteration = True
+        # Интервал отсчитывается только ПОСЛЕ успешной публикации.
+        # Если очередь пуста или публикация не получилась — пробуем снова через 10 сек,
+        # чтобы не спать впустую полный интервал.
+        empty_retry_seconds = 10
         while not self._stop.is_set():
             settings = await self._settings.get()
             interval_seconds = max(60, int(settings.interval_minutes) * 60)
 
-            if not first_iteration:
-                try:
-                    await asyncio.wait_for(self._stop.wait(), timeout=interval_seconds)
-                    return
-                except asyncio.TimeoutError:
-                    pass
-            first_iteration = False
-
             try:
-                await self._publish_one(settings)
+                published = await self._publish_one(settings)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Ошибка публикации: %s", exc)
+                published = False
 
-    async def _publish_one(self, settings: Settings) -> None:
+            wait_for = interval_seconds if published else empty_retry_seconds
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=wait_for)
+                return
+            except asyncio.TimeoutError:
+                continue
+
+    async def _publish_one(self, settings: Settings) -> bool:
+        """Возвращает True, если пост был успешно опубликован."""
         if not settings.enabled:
-            return
+            return False
         if not settings.target_channel:
             logger.warning("TARGET_CHANNEL не задан — публикация невозможна.")
-            return
+            return False
         if self._is_quiet_hour(settings):
             logger.info("Тихие часы — пропускаем публикацию.")
-            return
+            return False
 
         post = await self._pop_from_queue()
         if post is None:
-            return
+            return False
 
         text = clean_text(
             post.text,
@@ -158,7 +161,7 @@ class PostingService:
                 post.channel,
             )
             await self._seen.mark_seen(post.channel, post.message_id)
-            return
+            return False
 
         try:
             await self._bot.send_message(
@@ -173,18 +176,20 @@ class PostingService:
                 post.channel,
                 exc,
             )
-            # Возвращаем в очередь, чтобы попробовать позже (но помечаем как «виденный»,
-            # если ошибка в самом сообщении, а не сети).
             await self._seen.mark_seen(post.channel, post.message_id)
-            return
+            return False
 
         await self._seen.mark_seen(post.channel, post.message_id)
         self._last_publish_at = datetime.utcnow()
-        logger.info("Опубликовано: %s/%s -> %s", post.channel, post.message_id, settings.target_channel)
-
-        # Освобождаем ссылку на текст — память не забиваем.
+        logger.info(
+            "Опубликовано: %s/%s -> %s",
+            post.channel,
+            post.message_id,
+            settings.target_channel,
+        )
         del post
         del text
+        return True
 
     async def _pop_from_queue(self) -> FetchedPost | None:
         async with self._queue_lock:

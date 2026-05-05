@@ -28,7 +28,11 @@ logger = logging.getLogger(__name__)
 
 SESSIONS_DIR = Path(__file__).resolve().parent.parent / "sessions"
 SESSIONS_DIR.mkdir(exist_ok=True)
-SESSION_PATH = str(SESSIONS_DIR / "user")
+
+
+def _session_path() -> str:
+    name = os.getenv("SESSION_NAME", "user").strip() or "user"
+    return str(SESSIONS_DIR / name)
 
 
 @dataclass
@@ -54,10 +58,21 @@ class ChannelParser:
     async def start(self) -> None:
         if self._client is not None:
             return
-        client = TelegramClient(SESSION_PATH, self._api_id, self._api_hash)
-        await client.start(phone=self._phone)
+        session_path = _session_path()
+        client = TelegramClient(session_path, self._api_id, self._api_hash)
+        # Подключаемся «тихо» — без интерактивного запроса кода:
+        # авторизация делается отдельным скриптом authorize.py.
+        await client.connect()
+        if not await client.is_user_authorized():
+            await client.disconnect()
+            raise RuntimeError(
+                "Telethon ещё не авторизован. Запустите один раз `python authorize.py`, "
+                "введите SMS-код, после этого можно поднимать main.py."
+            )
         me = await client.get_me()
-        logger.info("Telethon авторизован как %s (id=%s)", getattr(me, "username", None), me.id)
+        logger.info(
+            "Telethon авторизован как @%s (id=%s)", getattr(me, "username", None), me.id
+        )
         self._client = client
 
     async def stop(self) -> None:
