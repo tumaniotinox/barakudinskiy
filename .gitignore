@@ -1,0 +1,37 @@
+# Секреты и сессии
+.env
+*.session
+*.session-journal
+sessions/
+.python/
+.git-portable/
+
+# Локальное состояние
+data/
+*.json
+!settings.example.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+.venv/
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Логи
+*.log
+logs/
+ыыыыыыыю.txt
