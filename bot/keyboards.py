@@ -9,8 +9,10 @@ from config.settings import Settings
 
 def main_menu(settings: Settings) -> InlineKeyboardMarkup:
     status = "🟢 Включено" if settings.enabled else "🔴 Выключено"
+    realtime = "⚡️ Real-time: ВКЛ" if settings.realtime_mode else "⏰ По расписанию"
     rows = [
         [InlineKeyboardButton(text=f"Статус: {status}", callback_data="toggle_enabled")],
+        [InlineKeyboardButton(text=realtime, callback_data="toggle_realtime")],
         [
             InlineKeyboardButton(text="📡 Каналы-источники", callback_data="menu_sources"),
             InlineKeyboardButton(text="🎯 Целевой канал", callback_data="menu_target"),
@@ -99,6 +101,12 @@ def cleaning_menu(settings: Settings) -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 text=f"Публиковать медиа: {'✅' if settings.include_media else '❌'}",
                 callback_data="clean_toggle_include_media",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=f"Не дублировать материал: {'✅' if settings.dedupe_by_content else '❌'}",
+                callback_data="clean_toggle_dedup",
             )
         ],
         [

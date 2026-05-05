@@ -65,3 +65,28 @@ def test_keeps_paragraphs() -> None:
     assert cleaned.count("\n\n") == 2
     assert "Абзац 1." in cleaned
     assert "Абзац 3." in cleaned
+
+
+def test_removes_subscribe_with_flag() -> None:
+    src = (
+        "Госсекретарь США заявил о завершении операции «Эпическая ярость» против Ирана.\n"
+        "🇷🇺Дмитрий Никотин. Подпишись на МАХ канал!"
+    )
+    cleaned = clean_text(src)
+    assert "Подпишись" not in cleaned
+    assert "Дмитрий Никотин" not in cleaned
+    assert "МАХ канал" not in cleaned
+    assert "Эпическая ярость" in cleaned
+
+
+def test_removes_subscribe_inline_anywhere() -> None:
+    variants = [
+        "Какая-то новость.\nНе забудь подписаться на канал!",
+        "Текст\n👉 Подпишитесь чтобы не пропустить",
+        "Текст\nПрисоединяйтесь к нашему сообществу!",
+    ]
+    for src in variants:
+        cleaned = clean_text(src)
+        assert "подписаться" not in cleaned.lower()
+        assert "подпишитесь" not in cleaned.lower()
+        assert "присоединяйтесь" not in cleaned.lower()

@@ -1,0 +1,31 @@
+# Fly.io конфиг. Чтобы развернуть бесплатно:
+#   1. Установи flyctl: https://fly.io/docs/hands-on/install-flyctl/
+#   2. flyctl auth signup  (или login)
+#   3. flyctl launch --no-deploy  (если хочешь, чтобы он сам скопировал этот toml — отвечай "Yes")
+#   4. flyctl volumes create tg_data --size 1 --region fra
+#   5. flyctl secrets set API_ID=... API_HASH=... PHONE=... BOT_TOKEN=... TARGET_CHANNEL=... ADMIN_IDS=... SESSION_NAME=Tumaniotinix
+#   6. flyctl deploy
+# Затем разово: `flyctl ssh console -C "python authorize.py request"` и `flyctl ssh console -C "python authorize.py code <КОД>"`
+
+app = "tg-reposter"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  TZ = "Europe/Moscow"
+
+[mounts]
+  source = "tg_data"
+  destination = "/app/data"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory_mb = 256
+
+[processes]
+  app = "python main.py"
+
+# Бот не слушает HTTP, поэтому без [http_service]

@@ -103,9 +103,57 @@ pip install pytest
 pytest -q
 ```
 
-## Деплой на сервер 24/7
+## Деплой 24/7
 
-Самый простой способ — VPS с Linux (Ubuntu) и `systemd`:
+**Главное про GitHub:** GitHub — это хранилище кода и CI. **Сам он 24/7 ботов не запускает** (Actions имеют лимиты по времени и не предназначены для долгоживущих процессов). Но из GitHub-репозитория удобно автоматически деплоиться на бесплатные хосты, которые держат бота вечно. Ниже — варианты, отсортированные по простоте.
+
+### Вариант 1. Fly.io (рекомендую — бесплатно, есть persistent storage)
+
+В репозитории уже лежит `Dockerfile` и `fly.toml`. На любой машине:
+
+```bash
+# одноразовая установка flyctl: https://fly.io/docs/hands-on/install-flyctl/
+flyctl auth signup            # зарегистрироваться или войти
+flyctl launch --no-deploy     # подцепит fly.toml; имя приложения сделай уникальным
+flyctl volumes create tg_data --size 1 --region fra
+
+flyctl secrets set \
+  API_ID=... API_HASH=... PHONE=+7... \
+  SESSION_NAME=Tumaniotinix \
+  BOT_TOKEN=... TARGET_CHANNEL=@... ADMIN_IDS=...
+
+flyctl deploy
+
+# одноразовая авторизация Telethon — нужно ввести SMS-код
+flyctl ssh console -C "python authorize.py request"
+# дождись код и подставь его сюда:
+flyctl ssh console -C "python authorize.py code 12345"
+
+# дальше бот работает сам, перезапускается автоматически
+flyctl logs
+```
+
+### Вариант 2. Render.com (бесплатно, без своего диска)
+
+В репозитории есть `render.yaml`. Зайди на <https://render.com>, свяжи репозиторий — Render предложит создать `Background Worker` по конфигу.
+
+> ⚠️ На бесплатном плане Render нет персистентного диска. Сессия Telethon и `seen.json` сбросятся при каждом редеплое — придётся заново авторизоваться. Подойдёт для тестов; для постоянной работы лучше Fly.io.
+
+### Вариант 3. Свой VPS (Ubuntu) + systemd
+
+```bash
+sudo apt install -y python3.12 python3.12-venv git
+sudo useradd --system --create-home --shell /bin/bash tgbot
+sudo -iu tgbot
+git clone <твой-репо> tg-reposter && cd tg-reposter
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env && nano .env
+.venv/bin/python authorize.py request
+# смотри на свой телефон — код придёт в Telegram
+.venv/bin/python authorize.py code 12345
+exit
+```
 
 ```ini
 # /etc/systemd/system/tg-reposter.service
@@ -114,11 +162,12 @@ Description=Telegram Channel Reposter
 After=network.target
 
 [Service]
-WorkingDirectory=/opt/tg-reposter
-ExecStart=/opt/tg-reposter/.venv/bin/python main.py
+User=tgbot
+WorkingDirectory=/home/tgbot/tg-reposter
+ExecStart=/home/tgbot/tg-reposter/.venv/bin/python main.py
 Restart=always
 RestartSec=5
-EnvironmentFile=/opt/tg-reposter/.env
+EnvironmentFile=/home/tgbot/tg-reposter/.env
 
 [Install]
 WantedBy=multi-user.target
@@ -130,7 +179,27 @@ sudo systemctl enable --now tg-reposter
 sudo journalctl -u tg-reposter -f
 ```
 
-Подойдут также Railway, Render, Fly.io, любой Docker-хост. **GitHub сам бот не запускает** — он только хранит код. Но из репозитория можно деплоить на хостинг автоматически.
+### Вариант 4. Docker (любой хост, в т.ч. локально)
+
+```bash
+docker build -t tg-reposter .
+# для авторизации:
+docker run --rm -it --env-file .env -v $PWD/sessions:/app/sessions -v $PWD/data:/app/data tg-reposter python authorize.py request
+docker run --rm -it --env-file .env -v $PWD/sessions:/app/sessions -v $PWD/data:/app/data tg-reposter python authorize.py code 12345
+# постоянный запуск:
+docker run -d --name tg-reposter --restart=always --env-file .env \
+  -v $PWD/sessions:/app/sessions -v $PWD/data:/app/data tg-reposter
+```
+
+### Вариант 5. Свой компьютер 24/7 (Windows)
+
+Самое простое: `pythonw.exe main.py`, либо «Планировщик задач» / `nssm` для запуска как Windows-сервис. Но твой ПК должен быть всегда включён и онлайн.
+
+## CI на GitHub
+
+В `.github/workflows/`:
+- `tests.yml` — гоняет pytest на каждый push/PR;
+- `docker.yml` — собирает Docker-образ и пушит в GHCR (`ghcr.io/<user>/<repo>:latest`). Готовый образ можно цеплять к любому контейнерному хосту.
 
 ## Безопасность
 

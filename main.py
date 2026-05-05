@@ -15,7 +15,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from dotenv import load_dotenv
 
 from bot.handlers import register_handlers
-from config.settings import seen_store, settings_manager
+from config.settings import content_hashes, seen_store, settings_manager
 from parser.client import build_parser_from_env
 from parser.scheduler import PostingService
 from utils.logger import setup_logging
@@ -39,6 +39,7 @@ async def amain() -> None:
 
     await settings_manager.load()
     await seen_store.load()
+    await content_hashes.load()
 
     parser = build_parser_from_env()
     await parser.start()
@@ -48,6 +49,7 @@ async def amain() -> None:
         parser=parser,
         settings_manager=settings_manager,
         seen_store=seen_store,
+        content_hashes=content_hashes,
     )
     register_handlers(dp, bot, settings_manager, service.queue_size)
 

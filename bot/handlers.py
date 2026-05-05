@@ -6,6 +6,7 @@ import logging
 from typing import Awaitable, Callable
 
 from aiogram import Bot, Dispatcher, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -59,24 +60,49 @@ def build_router(
     async def deny(message_or_call: Message | CallbackQuery) -> None:
         text = "У вас нет доступа к этому боту."
         if isinstance(message_or_call, CallbackQuery):
-            await message_or_call.answer(text, show_alert=True)
+            await safe_answer(message_or_call, text, show_alert=True)
         else:
             await message_or_call.answer(text)
 
+    async def safe_answer(call: CallbackQuery, text: str | None = None, show_alert: bool = False) -> None:
+        """Игнорирует устаревшие callback-запросы (старые нажатия после рестарта)."""
+        try:
+            if text:
+                await call.answer(text, show_alert=show_alert)
+            else:
+                await call.answer()
+        except TelegramBadRequest:
+            pass
+
+    async def safe_edit_text(call: CallbackQuery, text: str, **kwargs) -> None:
+        try:
+            await call.message.edit_text(text, **kwargs)
+        except TelegramBadRequest:
+            try:
+                await call.message.answer(text, **kwargs)
+            except TelegramBadRequest:
+                pass
+
     async def show_main(target: Message | CallbackQuery, settings: Settings) -> None:
+        mode_line = (
+            "Режим: <b>⚡️ Real-time</b> (как только нашли пост — сразу публикуем)"
+            if settings.realtime_mode
+            else f"Режим: <b>⏰ По расписанию</b> (раз в {settings.interval_minutes} мин)"
+        )
         text = (
             "<b>Панель управления парсером</b>\n\n"
             f"Статус: {'🟢 Включено' if settings.enabled else '🔴 Выключено'}\n"
+            f"{mode_line}\n"
             f"Целевой канал: <code>{settings.target_channel or 'не задан'}</code>\n"
             f"Источников: <b>{len(settings.source_channels)}</b>\n"
-            f"Публикация раз в: <b>{settings.interval_minutes}</b> мин\n"
             f"Опрос: <b>{settings.check_interval_seconds}</b> сек\n"
-            f"Тихих часов: <b>{len(settings.quiet_hours)}</b>"
+            f"Тихих часов: <b>{len(settings.quiet_hours)}</b>\n"
+            f"Дедуп материала: {'✅' if settings.dedupe_by_content else '❌'}"
         )
         kb = main_menu(settings)
         if isinstance(target, CallbackQuery):
-            await target.message.edit_text(text, reply_markup=kb)
-            await target.answer()
+            await safe_edit_text(target, text, reply_markup=kb)
+            await safe_answer(target)
         else:
             await target.answer(text, reply_markup=kb)
 
@@ -125,6 +151,15 @@ def build_router(
         s = await settings_manager.update(enabled=not s.enabled)
         await show_main(call, s)
 
+    @router.callback_query(F.data == "toggle_realtime")
+    async def cb_toggle_rt(call: CallbackQuery) -> None:
+        if not await is_admin(call.from_user.id):
+            await deny(call)
+            return
+        s = await settings_manager.get()
+        s = await settings_manager.update(realtime_mode=not s.realtime_mode)
+        await show_main(call, s)
+
     # === Источники ===
 
     @router.callback_query(F.data == "menu_sources")
@@ -139,7 +174,7 @@ def build_router(
             + "\n\nДобавьте @username канала или ссылку t.me/..."
         )
         await call.message.edit_text(text, reply_markup=sources_menu(s.source_channels))
-        await call.answer()
+        await safe_answer(call)
 
     @router.callback_query(F.data == "src_add")
     async def cb_src_add(call: CallbackQuery, state: FSMContext) -> None:
@@ -152,7 +187,7 @@ def build_router(
             "Можно сразу несколько, по одному в строке.",
             reply_markup=cancel_menu(),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.message(BotStates.waiting_source_to_add)
     async def msg_src_add(message: Message, state: FSMContext) -> None:
@@ -186,7 +221,7 @@ def build_router(
         sources = [c for c in s.source_channels if c != target]
         s = await settings_manager.update(source_channels=sources)
         await call.message.edit_reply_markup(reply_markup=sources_menu(s.source_channels))
-        await call.answer(f"Удалён {target}")
+        await safe_answer(call, f"Удалён {target}")
 
     # === Целевой канал ===
 
@@ -203,7 +238,7 @@ def build_router(
             "<i>Бот должен быть админом этого канала с правом публиковать сообщения.</i>",
             reply_markup=cancel_menu(),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.message(BotStates.waiting_target_channel)
     async def msg_target(message: Message, state: FSMContext) -> None:
@@ -229,7 +264,7 @@ def build_router(
             "• <i>Опрос каналов</i> — как часто проверяем источники на новые посты.",
             reply_markup=intervals_menu(s),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.callback_query(F.data == "int_set_publish")
     async def cb_int_pub(call: CallbackQuery, state: FSMContext) -> None:
@@ -241,7 +276,7 @@ def build_router(
             "Введите интервал публикации в минутах (целое число от 1 до 1440).",
             reply_markup=cancel_menu(),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.message(BotStates.waiting_publish_interval)
     async def msg_int_pub(message: Message, state: FSMContext) -> None:
@@ -268,7 +303,7 @@ def build_router(
             "Введите интервал опроса каналов в секундах (от 30 до 3600).",
             reply_markup=cancel_menu(),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.message(BotStates.waiting_check_interval)
     async def msg_int_chk(message: Message, state: FSMContext) -> None:
@@ -298,7 +333,7 @@ def build_router(
             "(локальное время сервера).",
             reply_markup=quiet_hours_menu(s.quiet_hours),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.callback_query(F.data.startswith("quiet_toggle:"))
     async def cb_quiet_toggle(call: CallbackQuery) -> None:
@@ -314,7 +349,7 @@ def build_router(
             quiet.append(hour)
         s = await settings_manager.update(quiet_hours=sorted(quiet))
         await call.message.edit_reply_markup(reply_markup=quiet_hours_menu(s.quiet_hours))
-        await call.answer()
+        await safe_answer(call)
 
     @router.callback_query(F.data == "quiet_clear")
     async def cb_quiet_clear(call: CallbackQuery) -> None:
@@ -323,7 +358,7 @@ def build_router(
             return
         s = await settings_manager.update(quiet_hours=[])
         await call.message.edit_reply_markup(reply_markup=quiet_hours_menu(s.quiet_hours))
-        await call.answer("Очищено")
+        await safe_answer(call, "Очищено")
 
     # === Очистка ===
 
@@ -337,7 +372,7 @@ def build_router(
             "<b>Правила очистки текста</b>",
             reply_markup=cleaning_menu(s),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.callback_query(F.data.startswith("clean_toggle_"))
     async def cb_clean_toggle(call: CallbackQuery) -> None:
@@ -352,14 +387,15 @@ def build_router(
             "media": "skip_media_only",
             "forwards": "skip_forwards",
             "include_media": "include_media",
+            "dedup": "dedupe_by_content",
         }
         attr = mapping.get(kind)
         if not attr:
-            await call.answer()
+            await safe_answer(call)
             return
         s = await settings_manager.update(**{attr: not getattr(s, attr)})
         await call.message.edit_reply_markup(reply_markup=cleaning_menu(s))
-        await call.answer()
+        await safe_answer(call)
 
     @router.callback_query(F.data == "clean_set_min")
     async def cb_clean_min(call: CallbackQuery, state: FSMContext) -> None:
@@ -371,7 +407,7 @@ def build_router(
             "Минимальная длина поста после очистки (от 0 до 4000):",
             reply_markup=cancel_menu(),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.message(BotStates.waiting_min_length)
     async def msg_min(message: Message, state: FSMContext) -> None:
@@ -396,7 +432,7 @@ def build_router(
             "Максимальная длина поста (от 100 до 4096, по умолчанию 4000):",
             reply_markup=cancel_menu(),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.message(BotStates.waiting_max_length)
     async def msg_max(message: Message, state: FSMContext) -> None:
@@ -421,7 +457,7 @@ def build_router(
             "Сколько последних постов брать с каждого канала при первом старте? (1–20)",
             reply_markup=cancel_menu(),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.message(BotStates.waiting_initial_count)
     async def msg_initial(message: Message, state: FSMContext) -> None:
@@ -452,7 +488,7 @@ def build_router(
             + (f"Текущая:\n<code>{s.custom_footer}</code>" if s.custom_footer else "<i>не задана</i>")
         )
         await call.message.edit_text(text, reply_markup=footer_menu(s.custom_footer))
-        await call.answer()
+        await safe_answer(call)
 
     @router.callback_query(F.data == "footer_set")
     async def cb_footer_set(call: CallbackQuery, state: FSMContext) -> None:
@@ -464,7 +500,7 @@ def build_router(
             "Пришлите текст подписи. Он будет добавляться в конец каждого поста.",
             reply_markup=cancel_menu(),
         )
-        await call.answer()
+        await safe_answer(call)
 
     @router.message(BotStates.waiting_footer)
     async def msg_footer(message: Message, state: FSMContext) -> None:
@@ -483,7 +519,7 @@ def build_router(
         await settings_manager.update(custom_footer="")
         s = await settings_manager.get()
         await call.message.edit_text("Подпись очищена.", reply_markup=footer_menu(s.custom_footer))
-        await call.answer()
+        await safe_answer(call)
 
     # === Статистика ===
 
@@ -508,7 +544,7 @@ def build_router(
             f"Состояние: {'🟢 Вкл' if s.enabled else '🔴 Выкл'}"
         )
         await call.message.edit_text(text, reply_markup=back_to_main())
-        await call.answer()
+        await safe_answer(call)
 
     return router
 

@@ -27,7 +27,9 @@ from telethon.errors import (
 )
 from telethon.tl.types import (
     Document,
+    DocumentAttributeAnimated,
     DocumentAttributeAudio,
+    DocumentAttributeFilename,
     DocumentAttributeVideo,
     Message,
     MessageMediaDocument,
@@ -259,40 +261,61 @@ class ChannelParser:
 
 
 def _classify_media(msg: Message, size: int) -> tuple[str, str]:
-    """Определяет тип медиа и подходящее имя файла."""
+    """Определяет тип медиа и подходящее имя файла.
+
+    Порядок важен: видео/гифка/аудио должны определяться ДО fallback на «document»,
+    иначе видео уйдёт как файл и не будет проигрываться инлайн.
+    """
     media = msg.media
     base = f"{msg.id}"
+
     if isinstance(media, MessageMediaPhoto) or isinstance(getattr(media, "photo", None), Photo):
         return "photo", f"{base}.jpg"
+
     if isinstance(media, MessageMediaDocument):
         doc = media.document
         if isinstance(doc, Document):
             mime = (doc.mime_type or "").lower()
-            attrs = doc.attributes or []
-            is_voice = any(getattr(a, "voice", False) for a in attrs if isinstance(a, DocumentAttributeAudio))
-            is_audio = any(isinstance(a, DocumentAttributeAudio) for a in attrs) and not is_voice
-            is_video = any(isinstance(a, DocumentAttributeVideo) for a in attrs)
-            is_animation = "image/gif" in mime or any(
-                isinstance(a, DocumentAttributeVideo) and getattr(a, "round_message", False) is False
-                and "video/mp4" in mime and not (msg.message or "").strip()
-                for a in attrs
-            )
-            ext = "bin"
-            if mime:
-                ext = mime.split("/")[-1].split(";")[0].strip() or "bin"
+            attrs = list(doc.attributes or [])
+
+            file_name: str | None = None
             for a in attrs:
-                fn = getattr(a, "file_name", None)
-                if fn:
-                    return ("document", fn)
-            if is_voice:
-                return "voice", f"{base}.ogg"
-            if is_audio:
-                return "audio", f"{base}.{ext or 'mp3'}"
-            if "image/gif" in mime:
-                return "animation", f"{base}.gif"
-            if is_video or "video" in mime:
-                return "video", f"{base}.{ext or 'mp4'}"
-            return "document", f"{base}.{ext or 'bin'}"
+                if isinstance(a, DocumentAttributeFilename) and getattr(a, "file_name", None):
+                    file_name = a.file_name
+                    break
+            ext_from_mime = ""
+            if "/" in mime:
+                ext_from_mime = mime.split("/", 1)[1].split(";", 1)[0].strip()
+            ext_from_name = ""
+            if file_name and "." in file_name:
+                ext_from_name = file_name.rsplit(".", 1)[1].lower()
+
+            audio_attr = next((a for a in attrs if isinstance(a, DocumentAttributeAudio)), None)
+            video_attr = next((a for a in attrs if isinstance(a, DocumentAttributeVideo)), None)
+            is_animated = any(isinstance(a, DocumentAttributeAnimated) for a in attrs)
+
+            # Voice (голосовое) — самый узкий случай
+            if audio_attr is not None and getattr(audio_attr, "voice", False):
+                return "voice", file_name or f"{base}.ogg"
+
+            # Animation (gif) — анимированный или mime image/gif
+            if is_animated or mime == "image/gif" or ext_from_name == "gif":
+                return "animation", file_name or f"{base}.gif"
+
+            # Video — основной случай: есть DocumentAttributeVideo либо mime video/*
+            if video_attr is not None or mime.startswith("video/"):
+                ext = ext_from_name or ext_from_mime or "mp4"
+                return "video", file_name or f"{base}.{ext}"
+
+            # Audio (не голосовое)
+            if audio_attr is not None or mime.startswith("audio/"):
+                ext = ext_from_name or ext_from_mime or "mp3"
+                return "audio", file_name or f"{base}.{ext}"
+
+            # Fallback — обычный документ (zip, pdf и т.п.)
+            ext = ext_from_name or ext_from_mime or "bin"
+            return "document", file_name or f"{base}.{ext}"
+
     return "document", f"{base}.bin"
 
 

@@ -24,10 +24,12 @@ DATA_DIR.mkdir(exist_ok=True)
 
 SETTINGS_FILE = DATA_DIR / "settings.json"
 SEEN_FILE = DATA_DIR / "seen.json"
+HASHES_FILE = DATA_DIR / "content_hashes.json"
 
 # Максимум хранимых id «уже виденных» сообщений на канал.
 # Это лишь короткий буфер для дедупликации — содержимое постов не сохраняется.
 MAX_SEEN_PER_CHANNEL = 200
+MAX_CONTENT_HASHES = 500
 
 
 @dataclass
@@ -35,7 +37,8 @@ class Settings:
     """Изменяемые из бота параметры."""
 
     enabled: bool = True
-    interval_minutes: int = 30           # период публикации очередного поста
+    realtime_mode: bool = False          # если True — публиковать сразу, как только нашли пост
+    interval_minutes: int = 30           # период публикации очередного поста (если realtime=False)
     check_interval_seconds: int = 120    # как часто опрашивать каналы
     min_text_length: int = 0             # минимальная длина текста (0 — не фильтровать, важно для альбомов)
     max_text_length: int = 4000          # обрезка слишком длинных подписей
@@ -43,6 +46,7 @@ class Settings:
     skip_media_only: bool = False        # если True — пропускать посты без текста (только-медиа)
     skip_forwards: bool = False          # пропускать пересылки
     initial_posts_count: int = 3         # сколько последних постов брать при первом старте на канал
+    dedupe_by_content: bool = True       # не публиковать повторно один и тот же текст с разных каналов
     quiet_hours: list[int] = field(default_factory=list)  # часы, в которые не публиковать (0..23)
     source_channels: list[str] = field(default_factory=list)
     target_channel: str = ""
@@ -179,5 +183,60 @@ class SeenStore:
             await f.write(data)
 
 
+class ContentHashStore:
+    """Маленький LRU-буфер хешей опубликованного текста.
+
+    Нужен только для того, чтобы не публиковать один и тот же материал, который
+    одновременно вышел в разных исходных каналах. Сами тексты не сохраняются —
+    только их короткие SHA1-хеши.
+    """
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._order: list[str] = []
+        self._set: set[str] = set()
+        self._loaded = False
+
+    async def load(self) -> None:
+        async with self._lock:
+            if HASHES_FILE.exists():
+                async with aiofiles.open(HASHES_FILE, "r", encoding="utf-8") as f:
+                    raw = await f.read()
+                try:
+                    data = json.loads(raw) if raw.strip() else []
+                except json.JSONDecodeError:
+                    data = []
+                if isinstance(data, list):
+                    self._order = [str(x) for x in data][-MAX_CONTENT_HASHES:]
+                    self._set = set(self._order)
+            self._loaded = True
+
+    async def has(self, content_hash: str) -> bool:
+        if not self._loaded:
+            await self.load()
+        return content_hash in self._set
+
+    async def add(self, content_hash: str) -> None:
+        if not self._loaded:
+            await self.load()
+        async with self._lock:
+            if content_hash in self._set:
+                return
+            self._order.append(content_hash)
+            self._set.add(content_hash)
+            if len(self._order) > MAX_CONTENT_HASHES:
+                drop = self._order[: len(self._order) - MAX_CONTENT_HASHES]
+                self._order = self._order[-MAX_CONTENT_HASHES:]
+                for h in drop:
+                    self._set.discard(h)
+            await self._save_unlocked()
+
+    async def _save_unlocked(self) -> None:
+        data = json.dumps(self._order, ensure_ascii=False)
+        async with aiofiles.open(HASHES_FILE, "w", encoding="utf-8") as f:
+            await f.write(data)
+
+
 settings_manager = SettingsManager()
 seen_store = SeenStore()
+content_hashes = ContentHashStore()
